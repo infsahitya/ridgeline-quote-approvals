@@ -57,6 +57,7 @@ export interface ReviewFlag {
 
 export interface QuoteAssessment {
   rulesVersion: string;
+  rules: BusinessRules;
   assessedAt: string;
   exportedAt: string;
   pricing: QuotePricing;
@@ -68,8 +69,7 @@ export interface QuoteAssessment {
 
 export type AssessmentSource = PriceSource & Pick<ReferenceRepository, "metadata">;
 
-// shortcut: duplicate detection and out-of-office routing are not evaluated here;
-// add them with the quote processing flow.
+// Approver assignment (approvalRouting) and duplicate detection are separate services.
 export function assessQuote(
   draft: DraftQuote,
   reference: AssessmentSource,
@@ -115,6 +115,7 @@ export function assessQuote(
 
   return {
     rulesVersion: rules.version,
+    rules,
     assessedAt: current.toISO() ?? "",
     exportedAt,
     pricing,

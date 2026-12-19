@@ -3,7 +3,9 @@ import path from "node:path";
 import { z } from "zod";
 import { loadConfig } from "../src/config.js";
 import { ReferenceRepository } from "../src/repositories/referenceRepository.js";
+import { routeQuote } from "../src/services/approvalRouting.js";
 import { assessQuote } from "../src/services/businessRules.js";
+import { checkDuplicate } from "../src/services/duplicateDetection.js";
 import { fetchStock } from "../src/services/stockClient.js";
 import { draftQuoteSchema } from "../src/types/quote.js";
 
@@ -25,7 +27,7 @@ const stockLookups = await fetchStock(
 );
 for (const draft of selected) {
   const id = draft.draft_id;
-  const { pricing, stock, flags, requiredApprover, rulesVersion, assessedAt } = assessQuote(draft, reference, {
+  const { pricing, stock, flags, rules, rulesVersion, assessedAt } = assessQuote(draft, reference, {
     ...config,
     stockLookups,
   });
@@ -66,5 +68,31 @@ for (const draft of selected) {
       asOf: s.asOf ?? "-",
     })),
   );
-  console.log(`approver: ${requiredApprover ?? "undetermined"}; flags: ${flags.map((f) => f.message).join("; ") || "none"}`);
+  const routing = routeQuote(
+    { customerId: draft.customer_id, preparedBy: draft.prepared_by, totals: pricing.totals, flags, rules },
+    reference,
+    config.now(),
+  );
+  // The sample drafts have no receipt log, so created_at stands in for the receipt time.
+  const history = drafts
+    .filter((d) => d.draft_id !== id && d.created_at < draft.created_at)
+    .map((d) => ({ draft: d, receivedAt: d.created_at }));
+  const duplicate = checkDuplicate(draft, history, {
+    windowHours: rules.duplicateWindowHours,
+    receivedAt: draft.created_at,
+  });
+  const describe = (a: typeof routing.management | typeof routing.specialist) =>
+    a
+      ? `${a.requiredRole}: original ${a.originalApproverId}, resolved ${a.resolvedApproverId ?? `UNRESOLVED (${a.unresolvedReason})`}`
+      : "none";
+
+  console.log(`flags: ${flags.map((f) => f.message).join("; ") || "none"}`);
+  console.log(`tier: ${routing.requiredRole ?? "undetermined"} because ${routing.reasons.join("; ")}`);
+  console.log(`specialist ${describe(routing.specialist)}`);
+  console.log(`management ${describe(routing.management)}${routing.management ? " (after specialist sign-off)" : ""}`);
+  console.log(
+    duplicate.kind === "duplicate"
+      ? `DUPLICATE of ${duplicate.originalDraftId}: do not create an approval request`
+      : `duplicate check: ${duplicate.kind}`,
+  );
 }
