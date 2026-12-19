@@ -123,6 +123,7 @@ describe("quote API", () => {
       finalizedQuote: { netTotal: "435.23", approvals: [{ stage: "specialist", approverId: "S01", comment: "ok" }] },
     });
     expect(await actions("DQ-24101")).toEqual([
+      ["S01", "quote.received", null, "received"],
       ["S01", "quote.specialist_signed_off", "needs_specialist", "approved"],
       ["S01", "quote.finalized", "approved", "finalized"],
     ]);
@@ -150,6 +151,7 @@ describe("quote API", () => {
     expect(approved.body).toMatchObject({ status: "finalized", finalizedQuote: { netTotal: "47652.00", finalizedBy: "U04" } });
     expect(approved.body.finalizedQuote.approvals.map((a: any) => a.approverId)).toEqual(["S03", "U04"]);
     expect(await actions("DQ-24106")).toEqual([
+      ["S01", "quote.received", null, "received"],
       ["S03", "quote.specialist_signed_off", "needs_specialist", "pending_approval"],
       ["S03", "approval_request.created", "pending_approval", "pending_approval"],
       ["U04", "quote.management_approved", "pending_approval", "approved"],
@@ -159,9 +161,9 @@ describe("quote API", () => {
 
     // The refused attempts left no trace, and the history carries the clock time and the status changes.
     const trail = (await call("GET", "/quotes/DQ-24106/audit", "S01")).body.filter((e: any) => e.actor.type === "human");
-    expect(trail).toHaveLength(4);
+    expect(trail).toHaveLength(5);
     expect(trail.every((e: any) => e.at === "2026-10-12T09:30:00.000-05:00")).toBe(true);
-    expect(trail[2].changes).toEqual([
+    expect(trail[3].changes).toEqual([
       { field: "approvalRequests.DQ-24106:management.status", before: "pending", after: "approved" },
     ]);
   });

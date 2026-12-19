@@ -30,7 +30,10 @@ const STAGE_OF: Partial<Record<WorkflowStatus, ApprovalRequest["stage"]>> = {
 
 type FlagCode = Routing["exceptions"][number]["code"];
 
-/** Which decisions close each kind of flag. An empty list can only be fixed by editing, or rejected. */
+/**
+ * Which decisions close each kind of flag. An empty list can only be fixed by editing, or rejected, except
+ * unresolved_approver: no decision closes it, and sign-off looks for the approver again.
+ */
 const RESOLVED_BY: Record<FlagCode, readonly ReviewDecision[]> = {
   low_extraction_confidence: ["confirm"],
   expired_contract: ["confirm"],
@@ -99,7 +102,7 @@ export function submitDrafts(input: unknown, user: Approver, deps: ProcessingDep
   if (user.role !== "quote_specialist") {
     throw new AppError(403, "forbidden", "Only a quote specialist can submit drafts");
   }
-  return processDrafts(input, deps);
+  return processDrafts(input, deps, { type: "human", id: user.approver_id });
 }
 
 /** The gate for every decision: the quote is waiting at a stage, and this user is the one assigned to it. */
@@ -115,7 +118,9 @@ function openStage(quoteId: string, user: Approver, deps: ProcessingDeps, only?:
   const request = deps.store.approvalRequests.findById(`${quoteId}:${stage}`);
   if (!request) throw new Error(`Missing ${stage} request for ${quoteId}`);
   const roleFits = (user.role === "quote_specialist") === (stage === "specialist");
-  if (!roleFits || request.approverId !== user.approver_id) {
+  // With no specialist to assign (unknown preparer, or all away), any specialist may act: otherwise nobody ever could.
+  const unassigned = stage === "specialist" && request.approverId === null;
+  if (!roleFits || (!unassigned && request.approverId !== user.approver_id)) {
     const assignee = request.approverId ?? "nobody (unresolved)";
     throw new AppError(403, "not_assigned", `The ${stage} stage of ${quoteId} is assigned to ${assignee}`);
   }
@@ -139,9 +144,27 @@ function audit(
   recordAudit(deps.store.auditLog, { actor, at: timestamp(deps), draftId: quoteId, ...entry });
 }
 
-const requestChange = (request: ApprovalRequest, after: ApprovalRequest["status"]) => [
-  { field: `approvalRequests.${request.id}.status`, before: request.status, after },
-];
+/**
+ * Records a decision on the request once and returns the changes to audit. If an earlier attempt stopped part way,
+ * repeating the same decision completes it and keeps the first record; the opposite decision is refused.
+ */
+function decide(
+  request: ApprovalRequest,
+  status: "approved" | "rejected",
+  user: Approver,
+  comment: string | undefined,
+  deps: ProcessingDeps,
+): AuditEntry["changes"] {
+  if (request.status === "pending") {
+    const decision = { status, approverId: user.approver_id, decidedAt: timestamp(deps), ...(comment && { comment }) };
+    deps.store.approvalRequests.replace({ ...request, ...decision });
+  } else if (request.status !== status) {
+    throw new AppError(409, "already_decided", `${request.id} was already ${request.status}; repeat that decision to complete it`);
+  }
+  const field = `approvalRequests.${request.id}`;
+  const claimed = request.approverId === null ? [{ field: `${field}.approverId`, before: null, after: user.approver_id }] : [];
+  return [{ field: `${field}.status`, before: "pending", after: status }, ...claimed];
+}
 
 export function reviewFlag(
   quoteId: string,
@@ -189,7 +212,8 @@ export function approveQuote(
   deps: ProcessingDeps,
 ) {
   const { quote, stage, request } = openStage(quoteId, user, deps);
-  const open = flagsOf(quote).filter((f) => !f.resolved);
+  // An unresolved approver is checked again below against today's directory, so the stored flag must not block for ever.
+  const open = flagsOf(quote).filter((f) => !f.resolved && f.code !== "unresolved_approver");
   if (open.length > 0) {
     throw new AppError(409, "unresolved_flags", "Resolve every review flag before approving", { flags: open });
   }
@@ -197,8 +221,8 @@ export function approveQuote(
   const nextApprover = stage === "specialist" ? managementApprover(quote, deps) : null;
   const requests = deps.store.approvalRequests;
 
-  requests.replace({ ...request, status: "approved", decidedAt: timestamp(deps), ...(comment && { comment }) });
   const next = moveTo(quote, nextApprover ? "pending_approval" : "approved", deps);
+  const changes = decide(request, "approved", user, comment, deps);
   const action = stage === "specialist" ? "quote.specialist_signed_off" : "quote.management_approved";
   audit(deps, user, quoteId, {
     id: `${quoteId}:${action}`,
@@ -206,7 +230,7 @@ export function approveQuote(
     statusBefore: quote.status,
     statusAfter: next.status,
     reasons: comment ? [comment] : [],
-    changes: requestChange(request, "approved"),
+    changes,
   });
 
   if (nextApprover) {
@@ -290,14 +314,14 @@ export function rejectQuote(
 ) {
   const { quote, request } = openStage(quoteId, user, deps);
   const rejected = moveTo(quote, "rejected", deps);
-  deps.store.approvalRequests.replace({ ...request, status: "rejected", decidedAt: rejected.updatedAt, comment });
+  const changes = decide(request, "rejected", user, comment, deps);
   audit(deps, user, quoteId, {
     id: `${quoteId}:quote.rejected`,
     action: "quote.rejected",
     statusBefore: quote.status,
     statusAfter: rejected.status,
     reasons: [comment],
-    changes: requestChange(request, "rejected"),
+    changes,
   });
   deps.store.quotes.replace(rejected);
   return getQuote(quoteId, deps);

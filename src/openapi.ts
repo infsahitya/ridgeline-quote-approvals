@@ -15,7 +15,7 @@ const errors: Record<number, string> = {
   401: "Missing or unknown X-User-ID",
   403: "Not allowed for this user",
   404: "Quote or flag not found",
-  409: "Not allowed in the quote's current state (duplicate, completed, wrong stage, unresolved flags)",
+  409: "Not allowed in the quote's current state (duplicate, completed, wrong stage, unresolved flags or approver, opposite decision already recorded)",
   422: "Valid shape, but cannot be applied",
 };
 

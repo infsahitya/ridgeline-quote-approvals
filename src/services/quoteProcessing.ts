@@ -28,6 +28,8 @@ const millis = (draft: DraftQuote) => DateTime.fromISO(draft.created_at).toMilli
 export async function processDrafts(
   input: unknown,
   deps: ProcessingDeps,
+  /** Who sent the drafts in. The pipeline itself when run from the command line. */
+  submittedBy: AuditEntry["actor"] = SYSTEM,
 ): Promise<{ results: RoutingResult[]; ignoredChanges: string[] }> {
   const { store, reference } = deps;
   const { drafts } = draftFileSchema.parse(input);
@@ -52,10 +54,10 @@ export async function processDrafts(
       quote = store.quotes.insert(buildQuote(draft, duplicateWindowHours, stockLookups, deps));
     } else if (!isDeepStrictEqual(draft, quote.draft)) {
       ignoredChanges.push(draft.draft_id);
-      recordIgnoredChange(draft, quote, deps);
+      recordIgnoredChange(draft, quote, submittedBy, deps);
     }
     // Also runs for stored quotes: it completes a run that stopped after the quote was written.
-    recordInitialActions(quote, deps);
+    recordInitialActions(quote, submittedBy, deps);
   }
   return { results: drafts.map((d) => store.quotes.findById(d.draft_id)!.routingResult), ignoredChanges };
 }
@@ -123,11 +125,15 @@ function buildQuote(
 }
 
 /** Creates the approval request and audit entries if they are missing. Never touches existing ones. */
-function recordInitialActions({ id, routingResult, assessment }: ProcessedQuote, { store, now }: ProcessingDeps) {
-  const audit = (action: string, entry: Pick<AuditEntry, "statusBefore" | "statusAfter" | "reasons">) =>
-    recordAudit(store.auditLog, { id: `${id}:${action}`, actor: SYSTEM, at: iso(now), action, draftId: id, changes: [], ...entry });
+function recordInitialActions(
+  { id, routingResult, assessment }: ProcessedQuote,
+  submittedBy: AuditEntry["actor"],
+  { store, now }: ProcessingDeps,
+) {
+  const audit = (action: string, entry: Pick<AuditEntry, "statusBefore" | "statusAfter" | "reasons">, actor: AuditEntry["actor"] = SYSTEM) =>
+    recordAudit(store.auditLog, { id: `${id}:${action}`, actor, at: iso(now), action, draftId: id, changes: [], ...entry });
 
-  audit("quote.received", { statusBefore: null, statusAfter: "received", reasons: [] });
+  audit("quote.received", { statusBefore: null, statusAfter: "received", reasons: [] }, submittedBy);
   if (routingResult.status === "duplicate") {
     audit("quote.marked_duplicate", {
       statusBefore: "received",
@@ -162,14 +168,19 @@ function recordInitialActions({ id, routingResult, assessment }: ProcessedQuote,
   });
 }
 
-function recordIgnoredChange(draft: DraftQuote, stored: ProcessedQuote, { store, now }: ProcessingDeps) {
+function recordIgnoredChange(
+  draft: DraftQuote,
+  stored: ProcessedQuote,
+  submittedBy: AuditEntry["actor"],
+  { store, now }: ProcessingDeps,
+) {
   const action = "quote.resubmission_ignored";
   const fields = [...new Set([...Object.keys(stored.draft), ...Object.keys(draft)])] as (keyof DraftQuote)[];
   // The content hash records each distinct version once, not once per rerun.
   const hash = createHash("sha256").update(JSON.stringify(draft)).digest("hex").slice(0, 16);
   recordAudit(store.auditLog, {
     id: `${draft.draft_id}:${action}:${hash}`,
-    actor: SYSTEM,
+    actor: submittedBy,
     at: iso(now),
     action,
     draftId: draft.draft_id,

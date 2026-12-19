@@ -86,6 +86,16 @@ describe("pricing", () => {
     expect(at(0.8499)).toEqual(["low_extraction_confidence"]);
   });
 
+  it("never prices a line whose unit differs from the catalogue unit", () => {
+    const quote = draft(0);
+    quote.lines[0]!.unit = "BX";
+    const result = assess(quote);
+    expect(result.pricing.totals).toBeNull();
+    expect(result.flags.map((f) => f.message)).toEqual(["No price for P1: unit_mismatch"]);
+    quote.lines[0]!.unit = "ea ";
+    expect(assess(quote).pricing.totals?.netTotal.toString()).toBe("100");
+  });
+
   it("never prices a missing product at zero", () => {
     const result = assess(draft(0, 1, "missing"));
     expect(result.pricing.totals).toBeNull();

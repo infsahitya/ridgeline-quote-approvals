@@ -37,7 +37,7 @@ export interface UnpricedLine {
   line: number;
   partNumber: string;
   quantity: number;
-  reason: "product_not_found" | "list_price_not_positive";
+  reason: "product_not_found" | "unit_mismatch" | "list_price_not_positive";
 }
 
 export interface Totals {
@@ -58,6 +58,7 @@ export interface QuotePricing {
   totals: Totals | null;
 }
 
+const unitOf = (unit: string) => unit.trim().toUpperCase();
 const sum = (values: Decimal[]) => values.reduce((a, b) => a.plus(b), new Money(0));
 
 /** Pure pricing: reads reference data, never writes it, and rounds nothing. */
@@ -72,6 +73,8 @@ export function priceQuote(draft: DraftQuote, source: PriceSource, now: DateTime
     const base = { line: l.line, partNumber: l.part_number, quantity: l.quantity };
     const product = source.findProduct(l.part_number);
     if (!product) return { ...base, priced: false, reason: "product_not_found" };
+    // Prices are per catalogue unit: 20 EA of a part sold by the box is not 20 boxes.
+    if (unitOf(l.unit) !== unitOf(product.unit)) return { ...base, priced: false, reason: "unit_mismatch" };
     const listPrice = new Money(product.list_price);
     if (!listPrice.gt(0)) return { ...base, priced: false, reason: "list_price_not_positive" };
 

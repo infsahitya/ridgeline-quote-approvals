@@ -6,6 +6,7 @@ import { dataPaths, loadConfig } from "../src/config.js";
 import { createApplicationStore } from "../src/repositories/applicationStore.js";
 import { ReferenceRepository } from "../src/repositories/referenceRepository.js";
 import { seed } from "../src/repositories/seed.js";
+import { approveQuote, rejectQuote } from "../src/services/approvalWorkflow.js";
 import { processDrafts, type ProcessingDeps } from "../src/services/quoteProcessing.js";
 
 const fixture = JSON.parse(readFileSync("data/stock_fixture.json", "utf8"));
@@ -139,5 +140,74 @@ describe("processDrafts", () => {
     unknown.drafts[9].customer_id = "C9999";
     await expect(processDrafts(unknown, deps)).rejects.toThrow(/C9999 \(DQ-24110\)/);
     expect(storeFiles()).toEqual(before);
+  });
+});
+
+describe("decisions on stored quotes", () => {
+  const user = (id: string) => deps.reference.findApprover(id)!;
+  const only = (id: string, edit: (draft: any) => void = () => {}) => {
+    const drafts = sample().drafts.filter((d: any) => d.draft_id === id);
+    edit(drafts[0]);
+    return { drafts };
+  };
+  /** Makes the next quote write fail, as a full disk would, after the decision itself was stored. */
+  const failNextQuoteWrite = () => {
+    const { quotes } = deps.store;
+    const replace = quotes.replace;
+    quotes.replace = () => {
+      quotes.replace = replace;
+      throw new Error("disk full");
+    };
+  };
+
+  it("lets any specialist, and nobody else, take a quote that has no assignable specialist", async () => {
+    await processDrafts(only("DQ-24101", (d) => (d.prepared_by = "S99")), deps);
+    expect(() => approveQuote("DQ-24101", {}, user("U05"), deps)).toThrow(/assigned to nobody/);
+    const quote = approveQuote("DQ-24101", {}, user("S02"), deps);
+    expect(quote).toMatchObject({ status: "finalized", finalizedQuote: { approvals: [{ approverId: "S02" }] } });
+    const signed = deps.store.auditLog.list().find((e) => e.action === "quote.specialist_signed_off")!;
+    expect(signed.changes).toContainEqual({ field: "approvalRequests.DQ-24101:specialist.approverId", before: null, after: "S02" });
+  });
+
+  it("holds a quote while its VP is away without a backup, then routes it when they return", async () => {
+    const file = path.join(tmp, "reference", "approvers.json");
+    const approvers = JSON.parse(readFileSync(file, "utf8"));
+    Object.assign(approvers.find((a: any) => a.approver_id === "U05"), { out_of_office_from: "2026-10-12", out_of_office_to: "2026-10-12" });
+    writeFileSync(file, JSON.stringify(approvers));
+    deps.reference = ReferenceRepository.load(path.dirname(file));
+    const { results } = await processDrafts(only("DQ-24102", (d) => (d.proposed_discount_pct = 30)), deps);
+    expect(results[0]).toMatchObject({ status: "approver_required", approver_id: null });
+
+    expect(() => approveQuote("DQ-24102", {}, user("S02"), deps)).toThrow(/U05 is out of office/);
+    expect(deps.store.approvalRequests.list()).toMatchObject([{ stage: "specialist", status: "pending" }]);
+
+    deps.now = loadConfig({ FIXED_NOW: "2026-10-13T09:30:00-05:00" }).now;
+    const quote = approveQuote("DQ-24102", {}, user("S02"), deps);
+    expect(quote.status).toBe("pending_approval");
+    expect(quote.approvalRequests[1]).toMatchObject({ stage: "management", approverId: "U05", status: "pending" });
+  });
+
+  it("never turns a recorded rejection into an approval after a failed write", async () => {
+    await processDrafts(only("DQ-24106"), deps);
+    approveQuote("DQ-24106", {}, user("S03"), deps);
+    failNextQuoteWrite();
+    expect(() => rejectQuote("DQ-24106", { comment: "too big" }, user("U04"), deps)).toThrow("disk full");
+
+    expect(() => approveQuote("DQ-24106", {}, user("U04"), deps)).toThrow(/already rejected/);
+    const quote = rejectQuote("DQ-24106", { comment: "again" }, user("U04"), deps);
+    expect(quote).toMatchObject({ status: "rejected", finalizedQuote: null });
+    expect(quote.approvalRequests[1]).toMatchObject({ status: "rejected", comment: "too big" });
+    expect(deps.store.auditLog.list().filter((e) => e.action === "quote.rejected")).toHaveLength(1);
+  });
+
+  it("never rejects a quote whose approval and snapshot were already recorded", async () => {
+    await processDrafts(only("DQ-24101"), deps);
+    failNextQuoteWrite();
+    expect(() => approveQuote("DQ-24101", { comment: "first" }, user("S01"), deps)).toThrow("disk full");
+
+    expect(() => rejectQuote("DQ-24101", { comment: "no" }, user("S01"), deps)).toThrow(/already approved/);
+    const quote = approveQuote("DQ-24101", {}, user("S01"), deps);
+    expect(quote).toMatchObject({ status: "finalized", approvalRequests: [{ status: "approved", comment: "first" }] });
+    expect(deps.store.finalizedQuotes.list()).toHaveLength(1);
   });
 });
