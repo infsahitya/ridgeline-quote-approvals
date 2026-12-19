@@ -1,0 +1,14 @@
+{
+  "version": "2026-10-12.1",
+  "approval": {
+    "specialistMaxDiscountPct": 15,
+    "specialistNetTotalBelow": 25000,
+    "regionalManagerMaxDiscountPct": 25
+  },
+  "freshness": {
+    "stockMaxAgeHours": 24,
+    "exportMaxAgeHours": 36
+  },
+  "extractionConfidenceMin": 0.85,
+  "duplicateWindowHours": 24
+}

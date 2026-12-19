@@ -21,8 +21,11 @@ npm install
 cp .env.example .env
 npm run seed        # data/reporting_db -> data/reference, creates data/store
 npm run dev         # GET http://localhost:3000/health
+MOCK_FAILURE_RATE=0 python3 data/mock_stock_api.py   # in another terminal
+npm run price -- DQ-24103 DQ-24107   # pricing and stock breakdown (no ids = all drafts)
 npm run typecheck && npm test
 ```
 
 - `data/reference/` is generated from the export and is read-only to the service.
 - `data/store/` holds application data. Seeding creates missing files and never resets existing ones.
+- `config/business_rules.json` holds the approval thresholds, freshness limits, confidence threshold and duplicate window. It is re-read for every quote; change `version` when you change a value. The duplicate window is not enforced yet.
