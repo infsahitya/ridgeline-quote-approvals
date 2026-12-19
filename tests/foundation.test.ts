@@ -92,7 +92,12 @@ describe("GET /health", () => {
   it("reports the loaded export", async () => {
     seed(dirs);
     const { now } = loadConfig({ FIXED_NOW: "2026-10-12T09:30:00-05:00" });
-    const server = createApp({ reference: ReferenceRepository.load(dirs.referenceDir), now }).listen(0);
+    const server = createApp({
+      ...loadConfig({}),
+      now,
+      reference: ReferenceRepository.load(dirs.referenceDir),
+      store: createApplicationStore(dirs.storeDir),
+    }).listen(0);
     try {
       const { port } = server.address() as AddressInfo;
       const res = await fetch(`http://127.0.0.1:${port}/health`);

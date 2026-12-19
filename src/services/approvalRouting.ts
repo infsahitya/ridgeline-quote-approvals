@@ -46,7 +46,8 @@ function isOutOfOffice({ out_of_office_from: from, out_of_office_to: to }: Appro
   return (from !== null || to !== null) && (from === null || from <= today) && (to === null || today <= to);
 }
 
-function resolve(
+/** Follows out-of-office backups. Also used when a management request is activated. */
+export function resolveApprover(
   requiredRole: ApproverRole,
   original: Approver | undefined,
   source: ApproverSource,
@@ -118,7 +119,7 @@ export function routeQuote(
 
   // The preparer is the assigned specialist.
   const preparer = source.findApprover(quote.preparedBy);
-  const specialist = resolve(
+  const specialist = resolveApprover(
     "quote_specialist",
     preparer?.role === "quote_specialist" ? preparer : undefined,
     source,
@@ -130,7 +131,7 @@ export function routeQuote(
     const holders = source
       .listApprovers()
       .filter((a) => a.role === requiredRole && (requiredRole === "vp_sales" || a.region === customer.region));
-    management = { ...resolve(requiredRole, only(holders), source, today), status: "awaiting_specialist" };
+    management = { ...resolveApprover(requiredRole, only(holders), source, today), status: "awaiting_specialist" };
   }
 
   const exceptions: Routing["exceptions"] = [...quote.flags];

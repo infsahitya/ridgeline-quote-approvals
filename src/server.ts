@@ -4,10 +4,11 @@ import { createApplicationStore } from "./repositories/applicationStore.js";
 import { ReferenceRepository } from "./repositories/referenceRepository.js";
 
 const config = loadConfig();
-createApplicationStore(config.storeDir).init();
+const store = createApplicationStore(config.storeDir);
+store.init();
 const reference = ReferenceRepository.load(config.referenceDir);
 
-createApp({ reference, now: config.now }).listen(config.port, (error) => {
+createApp({ ...config, store, reference }).listen(config.port, (error) => {
   if (error) throw error;
   console.log(`Listening on http://localhost:${config.port}`);
 });

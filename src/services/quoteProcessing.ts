@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { DateTime } from "luxon";
 import type { Clock } from "../config.js";
+import { AppError } from "../errors.js";
 import type { ApplicationStore } from "../repositories/applicationStore.js";
 import type { ReferenceRepository } from "../repositories/referenceRepository.js";
 import { draftFileSchema, type AuditEntry, type DraftQuote, type ProcessedQuote, type RoutingResult } from "../types/quote.js";
@@ -35,7 +36,7 @@ export async function processDrafts(
   const unprocessed = drafts.filter((d) => !store.quotes.findById(d.draft_id));
   const unknown = unprocessed.filter((d) => !reference.findCustomer(d.customer_id));
   if (unknown.length > 0) {
-    throw new Error(`Unknown customer: ${unknown.map((d) => `${d.customer_id} (${d.draft_id})`).join(", ")}`);
+    throw new AppError(422, "unknown_customer", `Unknown customer: ${unknown.map((d) => `${d.customer_id} (${d.draft_id})`).join(", ")}`);
   }
   // One batch for all drafts. Duplicates add no calls: their parts are already in it.
   const stockLookups = await fetchStock(
@@ -65,10 +66,9 @@ function buildQuote(
   stockLookups: ReadonlyMap<string, StockLookup>,
   { store, reference, rulesFile, now }: ProcessingDeps,
 ): ProcessedQuote {
-  // shortcut: created_at stands in for the receipt time, so an original that arrives in a later run than
-  // its resubmission is not matched; use a real receipt time once drafts come in through an API.
-  const receivedAt = draft.created_at;
-  const base = { id: draft.draft_id, draft, receivedAt, updatedAt: iso(now) };
+  // Our own clock, not the caller's created_at, so a resubmission cannot date itself out of the window.
+  const receivedAt = iso(now);
+  const base = { id: draft.draft_id, draft, receivedAt, updatedAt: receivedAt, reviews: [] };
 
   const duplicate = checkDuplicate(draft, store.quotes.list(), { windowHours, receivedAt });
   if (duplicate.kind === "duplicate") {
