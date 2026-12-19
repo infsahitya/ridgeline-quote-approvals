@@ -11,3 +11,18 @@ All data is fictional.
 | `mock_stock_api.py` + `stock_fixture.json` | Local mock of the stock API (Python standard library only) |
 
 Your service must not write to SAP or to the reporting database.
+
+## Running the service
+
+Needs Node 22.9 or later.
+
+```sh
+npm install
+cp .env.example .env
+npm run seed        # data/reporting_db -> data/reference, creates data/store
+npm run dev         # GET http://localhost:3000/health
+npm run typecheck && npm test
+```
+
+- `data/reference/` is generated from the export and is read-only to the service.
+- `data/store/` holds application data. Seeding creates missing files and never resets existing ones.
