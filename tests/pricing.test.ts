@@ -22,7 +22,7 @@ function source({ list = "100.00", contract = null as null | [string, string], e
         ? undefined
         : { part_number: part, description: "p", category: "c", unit: "EA", list_price: list, status: "active", replaced_by: null, primary_warehouse: "DAL" },
     findContractPrice: (_, part) =>
-      contract ? { customer_id: "C1", part_number: part, contract_price: "80.00", valid_from: contract[0], valid_to: contract[1] } : undefined,
+      contract && part !== "LIST" ? { customer_id: "C1", part_number: part, contract_price: "80.00", valid_from: contract[0], valid_to: contract[1] } : undefined,
   };
 }
 
@@ -61,6 +61,29 @@ describe("pricing", () => {
     expect(totals?.netTotal.toString()).toBe("0.1638");
     const contract = priceQuote(draft(10), source({ contract: ["2026-01-01", "2026-12-31"] }), now());
     expect(contract.totals?.effectiveDiscountPct.toString()).toBe("28");
+  });
+
+  it("discounts the contract price and measures the whole quote against list", () => {
+    const quote = draft(10, 2);
+    quote.lines.push({ ...quote.lines[0]!, line: 2, part_number: "LIST", quantity: 1 });
+    const { lines, totals } = priceQuote(quote, source({ contract: ["2026-01-01", "2026-12-31"] }), now());
+
+    // 2 x contract 80, less 10%: the discount is taken after the contract price, not off list.
+    const first = lines[0]!;
+    if (!first.priced) throw new Error("expected a priced line");
+    expect([first.grossAmount, first.discountAmount, first.netAmount].map(String)).toEqual(["160", "16", "144"]);
+    // net 144 + 90 against list 200 + 100. Not 10% (the proposed rate), nor 19% (the mean of 28% and 10%).
+    expect([totals!.listTotal, totals!.netTotal, totals!.effectiveDiscountPct].map(String)).toEqual(["300", "234", "22"]);
+  });
+
+  it("flags extraction confidence only below the threshold", () => {
+    const at = (extraction_confidence: number) => {
+      const quote = draft(0);
+      quote.lines[0]!.extraction_confidence = extraction_confidence;
+      return assess(quote).flags.map((f) => f.code);
+    };
+    expect(at(0.85)).toEqual([]);
+    expect(at(0.8499)).toEqual(["low_extraction_confidence"]);
   });
 
   it("never prices a missing product at zero", () => {

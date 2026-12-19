@@ -1,8 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { dataPaths, loadConfig } from "../src/config.js";
@@ -14,18 +13,16 @@ const fixture = JSON.parse(readFileSync("data/stock_fixture.json", "utf8"));
 const sample = JSON.parse(readFileSync("data/draft_quotes.json", "utf8"));
 
 let tmp: string;
-let server: Server;
+let app: ReturnType<typeof createApp>;
 let store: ReturnType<typeof createApplicationStore>;
 
 /** Sends one request and returns the status and parsed body. */
-async function call(method: string, url: string, user?: string, payload?: unknown) {
-  const { port } = server.address() as AddressInfo;
-  const res = await fetch(`http://127.0.0.1:${port}${url}`, {
-    method,
-    headers: { ...(user && { "x-user-id": user }), ...(payload !== undefined && { "content-type": "application/json" }) },
-    ...(payload !== undefined && { body: JSON.stringify(payload) }),
-  });
-  return { status: res.status, body: (await res.json()) as any };
+async function call(method: "GET" | "POST" | "PATCH", url: string, user?: string, payload?: object) {
+  const req = request(app)[method.toLowerCase() as "get" | "post" | "patch"](url);
+  if (user) req.set("x-user-id", user);
+  if (payload) req.send(payload);
+  const { status, body } = await req;
+  return { status, body };
 }
 
 beforeEach(async () => {
@@ -34,7 +31,7 @@ beforeEach(async () => {
   seed(dirs);
   store = createApplicationStore(dirs.storeDir);
   const config = loadConfig({ FIXED_NOW: "2026-10-12T09:30:00-05:00" });
-  server = createApp({
+  app = createApp({
     ...config,
     store,
     reference: ReferenceRepository.load(dirs.referenceDir),
@@ -48,11 +45,10 @@ beforeEach(async () => {
         });
       },
     },
-  }).listen(0);
+  });
   expect((await call("POST", "/quotes/process", "S01", sample)).status).toBe(200);
 });
 afterEach(() => {
-  server.close();
   rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -62,6 +58,59 @@ const actions = async (id: string) =>
     .map((e: any) => [e.actor.id, e.action, e.statusBefore, e.statusAfter]);
 
 describe("quote API", () => {
+  it("routes the supplied sample drafts into the required output structure", async () => {
+    const { results } = (await call("POST", "/quotes/process", "S01", sample)).body;
+
+    expect(results.map((r: any) => r.draft_id)).toEqual(sample.drafts.map((d: any) => d.draft_id));
+    const cents = (n: number | null) => n === null || (typeof n === "number" && Number(n.toFixed(2)) === n);
+    for (const r of results) {
+      expect(Object.keys(r)).toEqual([
+        "draft_id",
+        "status",
+        "net_total",
+        "effective_discount_pct",
+        "approver_id",
+        "specialist_review_flags",
+        "duplicate_of",
+      ]);
+      expect(["specialist_only", "approver_required", "duplicate"]).toContain(r.status);
+      expect(cents(r.net_total) && cents(r.effective_discount_pct)).toBe(true);
+      expect(r.approver_id === null).toBe(r.status !== "approver_required");
+      for (const flag of r.specialist_review_flags) expect(Object.keys(flag)).toEqual(["line", "reason"]);
+    }
+
+    // Worked out from approval_rules.md, independently of the stored output file.
+    expect(
+      results.map((r: any) => [
+        r.draft_id,
+        r.status,
+        r.net_total,
+        r.effective_discount_pct,
+        r.approver_id,
+        r.specialist_review_flags.map((f: any) => f.line),
+      ]),
+    ).toEqual([
+      ["DQ-24101", "specialist_only", 435.23, 8, null, []],
+      ["DQ-24102", "approver_required", 132.46, 18, "U01", []],
+      ["DQ-24103", "approver_required", 728.8, 26.22, "U05", [3]],
+      ["DQ-24104", "approver_required", 2191, 30, "U05", [1]],
+      ["DQ-24105", "specialist_only", 471.2, 5, null, [3]],
+      // Only 5% off, but over $25,000: the Central manager is away, so their backup.
+      ["DQ-24106", "approver_required", 47652, 5, "U04", []],
+      ["DQ-24107", "approver_required", 456.54, 15.38, "U01", [1]],
+      ["DQ-24108", "specialist_only", 1517.4, 10, null, [1]],
+      ["DQ-24109", "approver_required", 1409.86, 18.36, "U04", [3, 6]],
+      ["DQ-24110", "duplicate", null, null, null, []],
+    ]);
+    expect(results[9].duplicate_of).toBe("DQ-24102");
+
+    // The submitted output must still be what the pipeline produces.
+    expect(results).toEqual(JSON.parse(readFileSync("outputs/routing_results.json", "utf8")));
+    // Processing alone never signs off or finalizes anything, even a specialist-only quote.
+    expect(store.approvalRequests.list().every((r) => r.stage === "specialist" && r.status === "pending")).toBe(true);
+    expect(store.finalizedQuotes.list()).toEqual([]);
+  });
+
   it("finalizes a specialist-only quote on the assigned specialist's sign-off (DQ-24101)", async () => {
     expect((await call("POST", "/quotes/DQ-24101/approve", "S02")).status).toBe(403);
     expect((await call("POST", "/quotes/DQ-24101/approve", "U05")).status).toBe(403);
@@ -107,6 +156,14 @@ describe("quote API", () => {
       ["U04", "quote.finalized", "approved", "finalized"],
     ]);
     expect((await call("POST", "/quotes/DQ-24106/approve", "U04")).status).toBe(409);
+
+    // The refused attempts left no trace, and the history carries the clock time and the status changes.
+    const trail = (await call("GET", "/quotes/DQ-24106/audit", "S01")).body.filter((e: any) => e.actor.type === "human");
+    expect(trail).toHaveLength(4);
+    expect(trail.every((e: any) => e.at === "2026-10-12T09:30:00.000-05:00")).toBe(true);
+    expect(trail[2].changes).toEqual([
+      { field: "approvalRequests.DQ-24106:management.status", before: "pending", after: "approved" },
+    ]);
   });
 
   it("blocks sign-off until every flag is resolved", async () => {
@@ -129,6 +186,15 @@ describe("quote API", () => {
     expect((await call("POST", "/quotes/DQ-24103/approve", "S01")).body.status).toBe("pending_approval");
     expect((await review("remove")).status).toBe(409);
     expect(store.quotes.findById("DQ-24103")!.reviews).toHaveLength(4);
+    const reviews = (await call("GET", "/quotes/DQ-24103/audit", "S01")).body.filter(
+      (e: any) => e.action === "review.recorded",
+    );
+    expect(reviews.map((e: any) => [e.reasons[0], e.changes[0].before, e.changes[0].after])).toEqual([
+      ["substitute", null, "substitute"],
+      ["remove", "substitute", "remove"],
+      ["change_price", "remove", "change_price"],
+      ["backorder", "change_price", "backorder"],
+    ]);
   });
 
   it("records a rejection and closes the quote", async () => {

@@ -74,6 +74,24 @@ describe("processDrafts", () => {
     ]);
   });
 
+  it("still routes every quote when the stock API stays down, and never reports zero stock", async () => {
+    deps.stock.fetch = async () => {
+      calls++;
+      return Response.json({ error: "service_unavailable", retry_after_seconds: 2 }, { status: 503 });
+    };
+    deps.stock.sleep = async () => {};
+    const { results } = await processDrafts(sample(), deps);
+
+    expect(calls).toBe(3);
+    expect(results.map((r) => r.approver_id)).toEqual([null, "U01", "U05", "U05", null, "U04", "U01", null, "U04", null]);
+    for (const r of results.filter((r) => r.status !== "duplicate")) {
+      const lines = sample().drafts.find((d: any) => d.draft_id === r.draft_id).lines.length;
+      const stockFlags = r.specialist_review_flags.filter((f) => f.reason.includes("HTTP 503 after 3 attempt(s)"));
+      expect(stockFlags).toHaveLength(lines);
+    }
+    expect(JSON.stringify(results)).not.toContain("out of stock");
+  });
+
   it("changes nothing on a rerun, including human decisions", async () => {
     const first = await processDrafts(sample(), deps);
     const { quotes, approvalRequests } = deps.store;

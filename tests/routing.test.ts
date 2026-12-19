@@ -65,6 +65,22 @@ describe("approval routing", () => {
     });
   });
 
+  it("picks the manager for the customer's region", () => {
+    const east = person("E", "regional_manager", { region: "East" });
+    expect(route([specialist, east, manager()]).management?.resolvedApproverId).toBe("M");
+  });
+
+  it.each([
+    ["starts tomorrow", "2026-10-13", "2026-10-16", "M"],
+    ["ended yesterday", "2026-10-09", "2026-10-11", "M"],
+    ["starts today", "2026-10-12", "2026-10-16", "D"],
+    ["ends today", "2026-10-09", "2026-10-12", "D"],
+  ])("out of office that %s (%s to %s) routes to %s", (_, out_of_office_from, out_of_office_to, expected) => {
+    const away = manager({ out_of_office_from, out_of_office_to, backup_approver_id: "D" });
+    const result = route([specialist, away, person("D", "sales_operations_director")]);
+    expect(result.management?.resolvedApproverId).toBe(expected);
+  });
+
   it.each([
     ["a loop", [manager({ ...away, backup_approver_id: "D" }), person("D", "sales_operations_director", { ...away, backup_approver_id: "M" })]],
     ["no backup", [manager(away)]],

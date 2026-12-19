@@ -1,7 +1,7 @@
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/app.js";
@@ -92,19 +92,14 @@ describe("GET /health", () => {
   it("reports the loaded export", async () => {
     seed(dirs);
     const { now } = loadConfig({ FIXED_NOW: "2026-10-12T09:30:00-05:00" });
-    const server = createApp({
+    const app = createApp({
       ...loadConfig({}),
       now,
       reference: ReferenceRepository.load(dirs.referenceDir),
       store: createApplicationStore(dirs.storeDir),
-    }).listen(0);
-    try {
-      const { port } = server.address() as AddressInfo;
-      const res = await fetch(`http://127.0.0.1:${port}/health`);
-      expect(res.status).toBe(200);
-      expect(await res.json()).toMatchObject({ status: "ok", referenceData: { ageHours: 31.5 } });
-    } finally {
-      server.close();
-    }
+    });
+    const res = await request(app).get("/health");
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: "ok", referenceData: { ageHours: 31.5 } });
   });
 });
