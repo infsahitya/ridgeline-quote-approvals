@@ -1,19 +1,18 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { z } from "zod";
 import { loadConfig } from "../src/config.js";
 import { ReferenceRepository } from "../src/repositories/referenceRepository.js";
 import { routeQuote } from "../src/services/approvalRouting.js";
 import { assessQuote } from "../src/services/businessRules.js";
 import { checkDuplicate } from "../src/services/duplicateDetection.js";
 import { fetchStock } from "../src/services/stockClient.js";
-import { draftQuoteSchema } from "../src/types/quote.js";
+import { draftFileSchema } from "../src/types/quote.js";
 
 const config = loadConfig();
 const reference = ReferenceRepository.load(config.referenceDir);
-const { drafts } = z
-  .object({ drafts: z.array(draftQuoteSchema) })
-  .parse(JSON.parse(readFileSync(path.join(config.dataDir, "draft_quotes.json"), "utf8")));
+const { drafts } = draftFileSchema.parse(
+  JSON.parse(readFileSync(path.join(config.dataDir, "draft_quotes.json"), "utf8")),
+);
 
 const ids = process.argv.slice(2);
 const selected = (ids.length ? ids : drafts.map((d) => d.draft_id)).map((id) => {

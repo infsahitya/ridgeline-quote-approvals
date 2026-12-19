@@ -23,9 +23,15 @@ npm run seed        # data/reporting_db -> data/reference, creates data/store
 npm run dev         # GET http://localhost:3000/health
 MOCK_FAILURE_RATE=0 python3 data/mock_stock_api.py   # in another terminal
 npm run price -- DQ-24103 DQ-24107   # pricing, stock and routing breakdown (no ids = all drafts)
+npm run process:drafts               # full pipeline -> outputs/routing_results.json
 npm run typecheck && npm test
 ```
 
 - `data/reference/` is generated from the export and is read-only to the service.
 - `data/store/` holds application data. Seeding creates missing files and never resets existing ones.
-- `config/business_rules.json` holds the approval thresholds, freshness limits, confidence threshold and duplicate window. It is re-read for every quote; change `version` when you change a value. `npm run price` prints routing and duplicate results but stores nothing.
+- `config/business_rules.json` holds the approval thresholds, freshness limits, confidence threshold and duplicate window. It is re-read for every quote; change `version` when you change a value. 
+- `npm run price` only prints; it stores nothing.
+- `npm run process:drafts` runs `quoteProcessing.ts`: it stores each quote, one specialist approval request and the audit entries. The preparer is taken as the quote's specialist. The management approver is kept in the stored routing; their request is due only after the specialist signs.
+- A draft ID is processed once. Reruns report the stored result and change nothing, so **start the stock API before the first run**: "stock unavailable" flags are kept too. A known draft ID with different content is not applied; it is recorded in the audit log and printed as a warning.
+- An invalid draft, or an unknown customer, stops the run before anything is stored.
+- Internal workflow statuses (`needs_specialist`, `closed_duplicate`, ...) are separate from the three statuses in the output file.

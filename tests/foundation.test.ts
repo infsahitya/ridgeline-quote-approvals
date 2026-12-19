@@ -26,11 +26,13 @@ const snapshot = (dir: string) =>
 
 const entry: AuditEntry = {
   id: "A1",
-  actorId: "S01",
-  action: "quote.received",
-  entityType: "quote",
-  entityId: "Q1",
+  actor: { type: "human", id: "S01" },
   at: "2026-10-12T09:30:00-05:00",
+  action: "quote.received",
+  draftId: "Q1",
+  statusBefore: null,
+  statusAfter: "received",
+  reasons: [],
   changes: [],
 };
 
